@@ -52,6 +52,17 @@ DEX_ISSUER    = os.environ["DEX_ISSUER"]
 DEX_JWKS_URI  = os.environ.get("DEX_JWKS_URI", f"{DEX_ISSUER}/keys")
 MCP_CLIENT_ID = os.environ["MCP_CLIENT_ID"]
 MCP_BASE_URL  = os.environ["MCP_BASE_URL"]
+
+
+def _parse_subjects(raw: str) -> frozenset[str]:
+    subjects = frozenset(s.strip() for s in raw.split(",") if s.strip())
+    # FR-AUTH-7: an empty list would admit no one, or everyone if the check were ever skipped. Refuse to start.
+    if not subjects:
+        raise SystemExit("ALLOWED_SUBJECTS is empty: set it to the token subjects allowed to use this server")
+    return subjects
+
+
+ALLOWED_SUBJECTS = _parse_subjects(os.environ.get("ALLOWED_SUBJECTS", ""))
 OUTBOX_PATH   = Path(os.environ.get("OUTBOX_PATH", "/outbox"))
 # FR-SRCH-7: off by default -- a query can say as much as the note it looks for. A
 # file, never stdout: stdout is shipped to the log store, readable well beyond this pod.
@@ -543,7 +554,7 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
         token = auth.removeprefix("Bearer ")
         try:
             key = _get_jwks().get_signing_key_from_jwt(token).key
-            jwt_decode(
+            claims = jwt_decode(
                 token, key,
                 algorithms=["RS256"],
                 audience=MCP_CLIENT_ID,
@@ -552,6 +563,9 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
         except PyJWTError as e:
             log.warning("JWT validation failed: %s", e)
             return JSONResponse({"error": "invalid token"}, status_code=401)
+        if claims.get("sub") not in ALLOWED_SUBJECTS:
+            log.warning("Subject not allowed: %r", claims.get("sub"))
+            return JSONResponse({"error": "forbidden"}, status_code=403)
         return await call_next(request)
 
 

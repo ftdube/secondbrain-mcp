@@ -213,6 +213,14 @@ def test_token_without_subject_403(monkeypatch):
     assert resp.status_code == 403
 
 
+# BRD: FR-AUTH-7 -- PyJWT rejects these before the membership test, which would raise on an unhashable one.
+@pytest.mark.parametrize("subject", [["test-subject"], {"id": "test-subject"}, 42])
+def test_non_string_subject_rejected(monkeypatch, subject):
+    client = TestClient(_build_app())
+    resp = client.get("/protected", headers=_signed_in(monkeypatch, sub=subject))
+    assert resp.status_code == 401
+
+
 # BRD: FR-AUTH-7
 def test_listed_subject_among_several_allowed(monkeypatch):
     monkeypatch.setattr(server, "ALLOWED_SUBJECTS", server._parse_subjects("someone, test-subject"))

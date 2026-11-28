@@ -357,7 +357,7 @@ This is the most recently added, and most heavily specified, tool. Its requireme
 | NFR-AUTH-5 | Any path not explicitly in `AUTH_PUBLIC` SHALL default to requiring authentication (allowlist, not denylist). | Must | Implemented |
 | NFR-AUTH-8 | The server SHALL implement a rate limit (e.g., max calls per minute per token) to prevent DOS attacks against the FTS5 SQLite database or upstream IdP from a compromised client or runaway agent loop. | Should | Not implemented — tracked as issue #64 |
 | NFR-AUTH-6 | Authentication failures SHALL be logged with enough context to debug (path, truncated Authorization-header prefix) but SHALL NOT log full tokens. | Must | Implemented |
-| NFR-AUTH-7 | **Gap:** the system implements authentication (who you are) but no per-note or per-tool authorization (what you may touch); any principal with a valid `MCP_CLIENT_ID`-audienced token has full read/propose access to the entire vault. Acceptable under the current single-user model (A5). | Should (for current scale) | Not implemented — see `RISKS.md` RISK-6 |
+| NFR-AUTH-7 | **Gap:** the system implements authentication (who you are) but no per-note or per-tool authorization (what you may touch); every principal FR-AUTH-7 admits has full read/propose access to the entire vault. Acceptable under the current single-user model (A5). | Should (for current scale) | Not implemented — see `RISKS.md` RISK-6 |
 
 ### 9.9 Indexing & Chunking (`IDX`)
 

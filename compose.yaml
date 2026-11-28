@@ -12,7 +12,7 @@ services:
       DEX_ISSUER: http://dex:5556
       MCP_CLIENT_ID: mcp-secondbrain
       MCP_BASE_URL: http://localhost:8000
-      ALLOWED_SUBJECTS: ${ALLOWED_SUBJECTS:?set to your token sub}
+      ALLOWED_SUBJECTS: ${ALLOWED_SUBJECTS:-}
     volumes:
       - ${VAULT_PATH:-./vault-sample}:/vault:ro
       - mcp-data:/data

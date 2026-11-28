@@ -57,7 +57,7 @@ VAULT_PATH=/path/to/your/vault \
 DEX_ISSUER=https://dex.example.com \
 MCP_CLIENT_ID=mcp-secondbrain \
 MCP_BASE_URL=http://localhost:8000 \
-ALLOWED_SUBJECTS=<your-token-sub> \
+ALLOWED_SUBJECTS=your-token-sub \
 python server.py
 ```
 

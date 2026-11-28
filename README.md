@@ -57,13 +57,14 @@ VAULT_PATH=/path/to/your/vault \
 DEX_ISSUER=https://dex.example.com \
 MCP_CLIENT_ID=mcp-secondbrain \
 MCP_BASE_URL=http://localhost:8000 \
+ALLOWED_SUBJECTS=your-token-sub \
 python server.py
 ```
 
 Or with Docker Compose for local dev (vault mounted from host, no git required):
 
 ```bash
-VAULT_PATH=/path/to/vault docker compose up mcp
+VAULT_PATH=/path/to/vault ALLOWED_SUBJECTS=your-token-sub docker compose up mcp
 ```
 
 ## Environment variables
@@ -74,6 +75,7 @@ VAULT_PATH=/path/to/vault docker compose up mcp
 | `DEX_ISSUER` | yes | Dex OIDC issuer URL (e.g. `https://dex.example.com`) |
 | `MCP_CLIENT_ID` | yes | OAuth client ID registered in Dex |
 | `MCP_BASE_URL` | yes | Public base URL of this server (for OAuth resource metadata) |
+| `ALLOWED_SUBJECTS` | yes | Comma-separated token `sub` values allowed to use the server; any other valid token gets `403`. The server refuses to start without it. A rejected request logs its `sub`, which is how to find yours |
 | `DB_PATH` | no | SQLite database path (default: `/data/index.db`) |
 | `OUTBOX_PATH` | no | Directory where `note`/`propose_edit` write files for push-sync (default: `/outbox`) |
 | `AUTH_PUBLIC_EXTRA` | no | Comma-separated paths to add to the public (no-auth) list |

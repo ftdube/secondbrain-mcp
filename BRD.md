@@ -120,7 +120,7 @@ In this project the first three rows are the same individual; the roles are kept
 - **A2.** The operator has one shared Claude subscription (Pro-tier or similar) covering Claude Code, Claude.ai chat, and Cowork; no `ANTHROPIC_API_KEY` is used, so there is no separate API-billed usage pool. This directly informs NFR-PROP-5 and the retracted "quota savings" rationale recorded in `next-steps.md`.
 - **A3.** The deployment target is a small self-hosted Kubernetes cluster (or Docker Compose for local dev), not a managed cloud platform.
 - **A4.** Cloudflare (or an equivalent edge proxy) sits in front of the public Dex hostname and blocks in-cluster requests to it, which is why `DEX_JWKS_URI` must point at an in-cluster address rather than relying on OIDC discovery (NFR-AUTH-3).
-- **A5.** There is exactly one authenticated principal in practice; the system does not need per-note authorization (see NFR-AUTH-7, `RISKS.md` RISK-6).
+- **A5.** There is exactly one authenticated principal in practice, a deployment assumption: FR-AUTH-7 admits only the subjects the operator lists, and a single-user deployment lists one; the system does not need per-note authorization (see NFR-AUTH-7, `RISKS.md` RISK-6).
 - **C1 (constraint).** `readOnlyRootFilesystem: true` is set on the server's Kubernetes pod; the server process may write only to `DB_PATH`, `OUTBOX_PATH`, `SEARCH_LOG_PATH` (when set), and `/tmp`.
 - **C2 (constraint).** The server container image must not contain a `git` binary or shell out to one (NFR-COM-3, NFR-PROP-1) — this keeps the blast radius of a server-process compromise to "read the vault mirror, write to an outbox," not "push to the vault's git history."
 - **C3 (constraint).** Claude's mobile app UI cannot accept a manually-entered static bearer token, so OAuth 2.1 with PKCE is mandatory, not merely preferred (NFR-AUTH-4).
@@ -344,6 +344,7 @@ This is the most recently added, and most heavily specified, tool. Its requireme
 | FR-AUTH-4 | A missing/malformed `Authorization` header SHALL yield `401` with a `WWW-Authenticate` header containing `Bearer realm="<MCP_BASE_URL>"` and `resource_metadata="<MCP_BASE_URL>/.well-known/oauth-protected-resource"`. | Must | Implemented |
 | FR-AUTH-5 | A present-but-invalid token SHALL yield `401` with body `{"error": "invalid token"}`, without echoing token contents or validation internals. | Must | Implemented |
 | FR-AUTH-6 | `GET /.well-known/oauth-protected-resource` SHALL return `{"resource", "authorization_servers", "bearer_methods_supported"}` and SHALL itself remain unauthenticated. | Must | Implemented |
+| FR-AUTH-7 | A validly signed token whose `sub` is not in the operator-configured `ALLOWED_SUBJECTS` (comma-separated) SHALL yield `403` with body `{"error": "forbidden"}`, its `sub` logged. An empty or missing `ALLOWED_SUBJECTS` SHALL stop the server at start. Audience and issuer alone admit anyone the identity provider will sign in, so the server does not trust the provider's sign-in policy. | Must | Implemented — `BearerAuthMiddleware`, `_parse_subjects`; tested in `tests/test_auth.py` ([issue #96](https://github.com/ftdube/secondbrain-mcp/issues/96)) |
 
 **Non-Functional**
 
@@ -356,7 +357,7 @@ This is the most recently added, and most heavily specified, tool. Its requireme
 | NFR-AUTH-5 | Any path not explicitly in `AUTH_PUBLIC` SHALL default to requiring authentication (allowlist, not denylist). | Must | Implemented |
 | NFR-AUTH-8 | The server SHALL implement a rate limit (e.g., max calls per minute per token) to prevent DOS attacks against the FTS5 SQLite database or upstream IdP from a compromised client or runaway agent loop. | Should | Not implemented — tracked as issue #64 |
 | NFR-AUTH-6 | Authentication failures SHALL be logged with enough context to debug (path, truncated Authorization-header prefix) but SHALL NOT log full tokens. | Must | Implemented |
-| NFR-AUTH-7 | **Gap:** the system implements authentication (who you are) but no per-note or per-tool authorization (what you may touch); any principal with a valid `MCP_CLIENT_ID`-audienced token has full read/propose access to the entire vault. Acceptable under the current single-user model (A5). | Should (for current scale) | Not implemented — see `RISKS.md` RISK-6 |
+| NFR-AUTH-7 | **Gap:** the system implements authentication (who you are) but no per-note or per-tool authorization (what you may touch); every principal FR-AUTH-7 admits has full read/propose access to the entire vault. Acceptable under the current single-user model (A5). | Should (for current scale) | Not implemented — see `RISKS.md` RISK-6 |
 
 ### 9.9 Indexing & Chunking (`IDX`)
 

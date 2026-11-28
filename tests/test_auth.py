@@ -3,6 +3,7 @@ import json
 import time
 
 import jwt as pyjwt
+import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from starlette.applications import Starlette
 from starlette.responses import PlainTextResponse
@@ -20,6 +21,7 @@ def _keypair():
 def _token(private_key, **claims):
     now = int(time.time())
     payload = {
+        "sub": "test-subject",
         "iss": server.DEX_ISSUER,
         "aud": server.MCP_CLIENT_ID,
         "iat": now,
@@ -181,3 +183,54 @@ def test_jwks_client_is_cached_across_calls(monkeypatch):
     first = server._get_jwks()
     second = server._get_jwks()
     assert first is second
+
+
+def _signed_in(monkeypatch, **claims):
+    private_key, public_key = _keypair()
+    monkeypatch.setattr(server, "_get_jwks", lambda: _FakeJWKClient(public_key))
+    return {"Authorization": f"Bearer {_token(private_key, **claims)}"}
+
+
+# BRD: FR-AUTH-7
+def test_unlisted_subject_403(monkeypatch, caplog):
+    client = TestClient(_build_app())
+    with caplog.at_level("WARNING"):
+        resp = client.get("/protected", headers=_signed_in(monkeypatch, sub="stranger"))
+    assert resp.status_code == 403
+    assert resp.json() == {"error": "forbidden"}
+    assert "Subject not allowed: 'stranger'" in caplog.text
+
+
+# BRD: FR-AUTH-7
+def test_token_without_subject_403(monkeypatch):
+    client = TestClient(_build_app())
+    private_key, public_key = _keypair()
+    monkeypatch.setattr(server, "_get_jwks", lambda: _FakeJWKClient(public_key))
+    now = int(time.time())
+    token = pyjwt.encode({"iss": server.DEX_ISSUER, "aud": server.MCP_CLIENT_ID, "iat": now, "exp": now + 300},
+                         private_key, algorithm="RS256")
+    resp = client.get("/protected", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 403
+
+
+# BRD: FR-AUTH-7 -- PyJWT rejects these before the membership test, which would raise on an unhashable one.
+@pytest.mark.parametrize("subject", [["test-subject"], {"id": "test-subject"}, 42])
+def test_non_string_subject_rejected(monkeypatch, subject):
+    client = TestClient(_build_app())
+    resp = client.get("/protected", headers=_signed_in(monkeypatch, sub=subject))
+    assert resp.status_code == 401
+
+
+# BRD: FR-AUTH-7
+def test_listed_subject_among_several_allowed(monkeypatch):
+    monkeypatch.setattr(server, "ALLOWED_SUBJECTS", server._parse_subjects("someone, test-subject"))
+    client = TestClient(_build_app())
+    resp = client.get("/protected", headers=_signed_in(monkeypatch))
+    assert resp.status_code == 200
+
+
+# BRD: FR-AUTH-7
+@pytest.mark.parametrize("raw", ["", " ", ", ,"])
+def test_empty_allowed_subjects_refuses_to_start(raw):
+    with pytest.raises(SystemExit, match="ALLOWED_SUBJECTS is empty"):
+        server._parse_subjects(raw)

@@ -64,7 +64,7 @@ python server.py
 Or with Docker Compose for local dev (vault mounted from host, no git required):
 
 ```bash
-VAULT_PATH=/path/to/vault docker compose up mcp
+VAULT_PATH=/path/to/vault ALLOWED_SUBJECTS=your-token-sub docker compose up mcp
 ```
 
 ## Environment variables

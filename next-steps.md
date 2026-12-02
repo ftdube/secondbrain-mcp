@@ -17,7 +17,7 @@ The miss rate stopped being a trigger once `search` fills with any-word matches 
 2. Pair each with the section that answers it. Freeze the set before scoring it.
 3. Score recall@5 on the current search: that is the baseline. Phase 1b ships only if it beats it on the same set.
 
-Trigger: ~30 logged questions.
+Trigger: ~30 logged questions. Tracked in #101.
 
 ## Phase 1b detail
 
@@ -43,7 +43,7 @@ Note: the original "saves quota by shifting work to Claude.ai" rationale is retr
 
 Full original requirements (F1-F8, N1-N7) and validation plan (V1-V7) in vault `Inbox/propose_edit-pipeline---concept-requirements-validation.md`.
 
-## Vault Path Blacklist — ✅ implemented on `feature/vault-blacklist`, pending merge + real-world validation
+## Vault Path Blacklist — real-world validation
 
 `VAULT_BLACKLIST` env var (comma-separated vault-relative directory prefixes) excludes matching notes from indexing, `read_note`, and `propose_edit`. Lives entirely inside `_resolve_in_vault`, so `read_note`/`propose_edit` inherit it with zero tool-specific code; `build_index` gets a matching exclusion, additive to the existing `Chat Archive` indexing-only exclusion. Full spec in `BRD.md` §9.10 (FR-BLK-1..5, NFR-BLK-1..3, all now Implemented).
 
@@ -72,7 +72,6 @@ Move `sidecars/` to a standalone `push-sync` repo with its own CI. Reference it 
 
 Found via a comparative gap audit (document v1.12); full detail in `BRD.md` §9.11/§12 (NFR-SEC-7, FR-OBS-1, NFR-OBS-1/2) and `RISKS.md` RISK-11..14.
 
-- ~~**git-sync/push-sync key separation** (issue #58)~~ — **Resolved** in PR #62.
 - **`/health` readiness signal** (issue #59) — trigger: next time `server.py`'s startup/indexing path is touched.
 - **Reindex staleness gauge** (issue #60) — trigger: next time a new Prometheus metric is added anyway (bundle it in).
 - **Formal RAM bound + K8s resource limits** (issue #61) — trigger: once this service's own K8s manifests exist in-repo (they don't yet — `compose.yaml` is the only deployment config currently checked in).

@@ -25,7 +25,7 @@ Add `sqlite-vec`, `nomic-embed-text` embeddings from an Ollama endpoint on the p
 
 - **Prefixes:** chunks embed as `search_document: …`, queries as `search_query: …`. The model is trained on them; without them recall drops.
 - **Cache:** vectors keyed by chunk content hash **and the model's digest** (from Ollama's `/api/tags`), on a PVC (`/data` is an emptyDir today). A restart or sync re-embeds only changed chunks; a model update on the Ollama host re-embeds everything instead of mixing old vectors with new queries.
-- **Window:** a chunk longer than the model's 2,048-token context is cut by Ollama without an error, so log or split chunks that exceed it.
+- **Window:** Ollama cuts a chunk longer than the model's 2,048-token context without an error, so the vector misses its tail. Split such a chunk at a sub-heading or paragraph boundary before embedding, and count the splits in a metric or log as the record, never in place of the split.
 - **Fallback:** the query embedding has a short timeout; on failure `search` returns keyword results and says semantic search was unavailable (BRD NFR-SRCH-1).
 
 Chosen 2026-12-10 over in-process ONNX `all-MiniLM-L6-v2`; why in `BRD.md` revision 1.17.

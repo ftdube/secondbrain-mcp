@@ -5,7 +5,7 @@
 | Phase | Stack | RAM | Trigger |
 |---|---|---|---|
 | **1a** ✅ deployed | FTS5 only | ~80 MB | — |
-| 1b | + ONNX MiniLM + sqlite-vec + RRF | ~380 MB | Baseline recall@5 measured on the labelled question set; accepted only on a gain |
+| 1b | + `nomic-embed-text` (Ollama, private network) + sqlite-vec + RRF | ~100 MB (est.) | Baseline recall@5 measured on the labelled question set; accepted only on a gain |
 | 2a | sqlite-vec → Qdrant | ~280 MB + 80 MB | >300 notes or re-embed cost on restart |
 | 2b | + Ollama reranker on external PC | ~100 MB + PC | Quality still insufficient |
 
@@ -21,7 +21,14 @@ Trigger: ~30 logged questions. Tracked in #101.
 
 ## Phase 1b detail
 
-Add `sqlite-vec`, ONNX `all-MiniLM-L6-v2`, RRF merge, wikilink adjacency table.
+Add `sqlite-vec`, `nomic-embed-text` embeddings from an Ollama endpoint on the private network (set by env var, with its caller token), RRF merge, wikilink adjacency table.
+
+- **Prefixes:** chunks embed as `search_document: …`, queries as `search_query: …`. The model is trained on them; without them recall drops.
+- **Cache:** vectors keyed by chunk content hash **and the model's digest** (from Ollama's `/api/tags`), on a PVC (`/data` is an emptyDir today). A restart or sync re-embeds only changed chunks; a model update on the Ollama host re-embeds everything instead of mixing old vectors with new queries.
+- **Window:** a chunk longer than the model's 2,048-token context is cut by Ollama without an error, so log or split chunks that exceed it.
+- **Fallback:** the query embedding has a short timeout; on failure `search` returns keyword results and says semantic search was unavailable (BRD NFR-SRCH-1).
+
+Chosen 2026-12-10 over in-process ONNX `all-MiniLM-L6-v2`; why in `BRD.md` revision 1.17.
 
 ## propose_edit tool — ✅ implemented and merged, real-world validated
 

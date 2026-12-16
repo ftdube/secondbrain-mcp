@@ -21,7 +21,7 @@ Trigger: ~30 logged questions. Tracked in #101.
 
 ### Scoring: `scripts/recall_eval.py`
 
-The question set is a TOML file kept outside this repository, since its questions paraphrase private notes (`recall-set*.toml` is git-ignored as a guard). Its SHA-256 is the frozen set's identity: a comparison against a baseline scored on any other file is refused.
+The question set is a TOML or YAML file kept outside this repository, since its questions paraphrase private notes (`recall-set*` is git-ignored as a guard). Its SHA-256 is the frozen set's identity: a comparison against a baseline scored on any other file is refused.
 
 ```toml
 version = "2027-01"
@@ -36,7 +36,7 @@ max_empty_share = 0.5       # default; above it the input vanished (exit 3)
 
 [[queries]]
 id = "q01"
-kind = "nl"                 # "nl" plain language, "token" exact identifier
+kind = "nl"                 # "nl" one note answers, "multi" spans notes, "token" exact identifier
 source = "log"              # "log", "blind" or "drafted"
 query = "which machine runs the embedding model"
 gold = [{ path = "Infra/Hosts.md", headings = ["Hosts"] }]  # no headings: any section counts

@@ -233,3 +233,16 @@ def test_malformed_baseline_is_bad_input(files, report):
     replay = _replay(set(range(7)))
     assert _run("--set", files("s.toml", _set_toml()), "--replay", files("r.json", replay),
                 "--compare", files("b.json", report)) == rv.EXIT_BAD_INPUT
+
+
+# BRD: §14 (a YAML set scores like its TOML twin, and multi counts apart from nl and token)
+def test_yaml_set_with_multi_kind(files, tmp_path):
+    yml = "bar:\n  min_gain_queries: 3\nqueries:\n" + "".join(
+        f"  - id: q{i}\n    kind: {'multi' if i == 0 else 'token' if i in TOKENS else 'nl'}\n"
+        f"    query: question {i}\n    gold: [{{path: n{i}.md, headings: [H{i}]}}]\n" for i in range(N))
+    out = tmp_path / "r.json"
+    assert _run("--set", files("s.yaml", yml), "--replay", files("r.json.in", _replay({0, 1, 8})),
+                "--out", str(out)) == rv.EXIT_OK
+    by_kind = json.loads(out.read_text())["summary"]["by_kind"]
+    assert by_kind == {"nl": {"queries": 6, "hits": 1}, "multi": {"queries": 1, "hits": 1},
+                       "token": {"queries": 3, "hits": 1}}

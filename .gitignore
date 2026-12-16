@@ -8,4 +8,4 @@ venv/
 .DS_Store
 
 # Recall question sets paraphrase private notes (next-steps.md)
-recall-set*.toml
+recall-set*

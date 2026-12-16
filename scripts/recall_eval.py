@@ -17,6 +17,9 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
+# nl: one note answers; multi: the answer spans notes; token: exact-identifier guardrail.
+KINDS = ("nl", "multi", "token")
+
 EXIT_OK = 0
 EXIT_BAR_FAILED = 1
 EXIT_CANNOT_FAIL = 2  # the negative control scored above its ceiling
@@ -39,7 +42,7 @@ class Gold:
 @dataclass(frozen=True)
 class Query:
     id: str
-    kind: str  # "nl" (plain language) or "token" (exact identifier)
+    kind: str  # one of KINDS
     source: str  # "log", "blind" or "drafted"
     text: str
     gold: tuple[Gold, ...]
@@ -77,16 +80,32 @@ def _gold(qid: str, g: Any) -> Gold:
     return Gold(g["path"].strip(), tuple(h.strip() for h in heads))
 
 
+def _parse_set(path: str, raw: bytes) -> Any:
+    if not path.endswith((".yaml", ".yml")):
+        try:
+            return tomllib.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+            raise EvalError(f"set file is not valid TOML: {e}") from e
+    try:
+        import yaml  # dev-only dependency, needed for YAML sets alone
+    except ImportError as e:
+        raise EvalError("a YAML set needs PyYAML (requirements-dev.txt)") from e
+    try:
+        return yaml.safe_load(raw)
+    except yaml.YAMLError as e:
+        raise EvalError(f"set file is not valid YAML: {e}") from e
+
+
 def load_set(path: str) -> QuerySet:
-    """Load and validate a TOML question set; its SHA-256 identifies the frozen set."""
+    """Load and validate a TOML or YAML question set; its SHA-256 identifies the frozen set."""
     try:
         with open(path, "rb") as fh:
             raw = fh.read()
-        doc = tomllib.loads(raw.decode("utf-8"))
     except OSError as e:
         raise EvalError(f"cannot read set file {path}: {e}") from e
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
-        raise EvalError(f"set file is not valid TOML: {e}") from e
+    doc = _parse_set(path, raw)
+    if not isinstance(doc, dict):
+        raise EvalError("set file must be a table of settings and queries")
 
     k = doc.get("k", 5)
     if not isinstance(k, int) or k < 1:
@@ -128,8 +147,8 @@ def load_set(path: str) -> QuerySet:
         ids.add(qid)
         texts.add(_norm(text))
         kind = item.get("kind", "nl")
-        if kind not in ("nl", "token"):
-            raise EvalError(f"{qid}: kind must be 'nl' or 'token'")
+        if kind not in KINDS:
+            raise EvalError(f"{qid}: kind must be one of {', '.join(KINDS)}")
         golds = item.get("gold")
         if not isinstance(golds, list) or not golds:
             raise EvalError(f"{qid} has no gold")
@@ -302,10 +321,12 @@ def score(qset: QuerySet, raw: dict[str, str]) -> dict[str, Any]:
         raise EvalError("the negative control needs at least two queries with distinct gold notes")
     hits = sum(r["hit"] for r in rows)
     tokens = [r for r in rows if r["kind"] == "token"]
+    by_kind = {k: [r for r in rows if r["kind"] == k] for k in KINDS}
     return {
         "summary": {
             "queries": n, "hits": hits, "recall_at_k": round(hits / n, 4),
             "nl_hits": hits - sum(r["hit"] for r in tokens),
+            "by_kind": {k: {"queries": len(v), "hits": sum(r["hit"] for r in v)} for k, v in by_kind.items()},
             "token_queries": len(tokens), "token_hits": sum(r["hit"] for r in tokens),
             "recall_without_index_noise": round(sum(r["hit_without_index_noise"] for r in rows) / n, 4),
             "control_hits": control, "control_pairs": pairs, "control_recall_at_k": round(control / pairs, 4),
@@ -374,9 +395,9 @@ def load_replay(path: str) -> dict[str, str]:
 def _print_report(report: dict[str, Any]) -> None:
     s, k = report["summary"], report["k"]
     print(f"set {report['set_version']} sha256 {report['set_sha256'][:12]}  k={k}  source={report['source']}")
-    print(f"recall@{k}: {s['hits']}/{s['queries']} = {s['recall_at_k']:.0%}  "
-          f"(plain language {s['nl_hits']}/{s['queries'] - s['token_queries']}, "
-          f"tokens {s['token_hits']}/{s['token_queries']})")
+    print(f"recall@{k}: {s['hits']}/{s['queries']} = {s['recall_at_k']:.0%}  ("
+          + ", ".join(f"{kind} {v['hits']}/{v['queries']}" for kind, v in s["by_kind"].items()
+                              if v["queries"]) + ")")
     print(f"without index noise (informational): {s['recall_without_index_noise']:.0%}")
     print(f"negative control: {s['control_hits']}/{s['control_pairs']} = {s['control_recall_at_k']:.0%}  "
           f"ceiling {s['control_ceiling']:.0%}")

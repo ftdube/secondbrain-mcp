@@ -14,7 +14,7 @@ import recall_eval as rv
 import server  # the parser must read what server.search really prints
 
 N = 10
-TOKENS = {8, 9}  # q8 and q9 are exact-identifier queries
+TOKENS = {7, 8, 9}  # exact-identifier queries
 
 
 def _set_toml(k: int = 5, version: str = "test-1") -> str:
@@ -113,7 +113,7 @@ def baseline(files, tmp_path):
     ({0, 1, 2, 3, 8, 9}, rv.EXIT_BAR_FAILED),              # no gain
     ({0, 1, 2, 3, 4, 5, 8, 9}, rv.EXIT_BAR_FAILED),        # +2: under the bar
     ({0, 1, 2, 3, 4, 5, 6, 8, 9}, rv.EXIT_OK),             # +3: passes
-    ({0, 1, 2, 3, 4, 5, 6, 7, 8}, rv.EXIT_BAR_FAILED),     # +3, but a token query lost
+    ({0, 1, 2, 3, 4, 5, 6, 7, 8}, rv.EXIT_BAR_FAILED),     # +3, but token q9 lost while q7 gained
 ])
 def test_bar(baseline, files, hits, expected):
     set_path, base = baseline
@@ -133,6 +133,9 @@ def test_edited_set_refuses_to_compare(baseline, files, capsys):
 @pytest.mark.parametrize("toml,msg", [
     ('[[queries]]\nid = "a"\nquery = "x"\ngold = [{ path = "a.md" }]\n', "min_gain_queries"),
     ('[bar]\nmin_gain_queries = 3\n[[queries]]\nid = "a"\nquery = "x"\ngold = []\n', "no gold"),
+    ('queries = [1]\n[bar]\nmin_gain_queries = 3\n', "not a table"),
+    ('[bar]\nmin_gain_queries = 3\n[[queries]]\nid = "a"\nkind = "tokne"\nquery = "x"\n'
+     + 'gold = [{ path = "a.md" }]\n', "kind"),
     ('[bar]\nmin_gain_queries = 3\n[[queries]]\nid = "a"\nquery = "x"\ngold = [{ path = "a.md" }]\n'
      + '[[queries]]\nid = "a"\nquery = "y"\ngold = [{ path = "a.md" }]\n', "duplicates"),
 ])
@@ -183,7 +186,28 @@ def test_live_transport_over_sse(files, tmp_path, monkeypatch):
     assert set(_FakeMcp.seen_auth) == {"Bearer t0k"}
 
 
-# BRD: §14
-def test_endpoint_must_be_https():
+# BRD: §14 (the bearer token never goes in cleartext to a remote host)
+@pytest.mark.parametrize("endpoint", [
+    "http://mcp.example.com/mcp", "http://localhost.example.com/mcp", "http://localhost@example.com/mcp",
+    "ftp://localhost/mcp", "https:///mcp",
+])
+def test_endpoint_rejects_cleartext_to_remote_hosts(endpoint):
     with pytest.raises(rv.EvalError, match="https"):
-        rv.McpClient("http://mcp.example.com/mcp", None)
+        rv.McpClient(endpoint, None)
+
+
+@pytest.mark.parametrize("endpoint", ["https://mcp.example.com/mcp", "http://localhost:8000/mcp",
+                                      "http://127.0.0.1:8000/mcp", "http://[::1]:8000/mcp"])
+def test_endpoint_accepts_https_and_loopback(endpoint):
+    rv.McpClient(endpoint, None)
+
+
+# BRD: §14 (a baseline that cannot fail is no reference)
+def test_baseline_that_failed_its_control_is_refused(files, tmp_path, capsys):
+    set_path = files("s.toml", _set_toml(k=N))
+    base = tmp_path / "base.json"
+    assert _run("--set", set_path, "--replay", files("b.json", _replay(set(), everything=True)),
+                "--out", str(base)) == rv.EXIT_CANNOT_FAIL
+    assert _run("--set", set_path, "--replay", files("c.json", _replay(set(range(N)))),
+                "--compare", str(base)) == rv.EXIT_BAD_INPUT
+    assert "negative control" in capsys.readouterr().err

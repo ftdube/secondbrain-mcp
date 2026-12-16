@@ -12,6 +12,7 @@ import re
 import sys
 import tomllib
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Any
@@ -104,6 +105,8 @@ def load_set(path: str) -> QuerySet:
     ids: set[str] = set()
     texts: set[str] = set()
     for i, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise EvalError(f"queries[{i}] is not a table")
         qid, text = item.get("id"), item.get("query")
         if not isinstance(qid, str) or not qid:
             raise EvalError(f"queries[{i}] has no id")
@@ -113,10 +116,13 @@ def load_set(path: str) -> QuerySet:
             raise EvalError(f"{qid} duplicates an earlier id or query")
         ids.add(qid)
         texts.add(_norm(text))
+        kind = item.get("kind", "nl")
+        if kind not in ("nl", "token"):
+            raise EvalError(f"{qid}: kind must be 'nl' or 'token'")
         golds = item.get("gold")
         if not isinstance(golds, list) or not golds:
             raise EvalError(f"{qid} has no gold")
-        queries.append(Query(qid, str(item.get("kind", "nl")), str(item.get("source", "unknown")),
+        queries.append(Query(qid, kind, str(item.get("source", "unknown")),
                              text.strip(), tuple(_gold(qid, g) for g in golds)))
     if len(queries) < 2:
         raise EvalError("the negative control needs at least two queries")
@@ -157,7 +163,11 @@ class McpClient:
     """Minimal MCP streamable-HTTP client for the search tool; JSON or SSE replies."""
 
     def __init__(self, endpoint: str, token: str | None, timeout: float = 30.0) -> None:
-        if not endpoint.startswith(("https://", "http://localhost", "http://127.0.0.1")):
+        url = urllib.parse.urlsplit(endpoint)
+        # The bearer token goes in cleartext over http, so only to an exact loopback host.
+        if not url.hostname or not (
+            url.scheme == "https" or (url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1"))
+        ):
             raise EvalError("endpoint must be https, or http on localhost for a port-forward")
         self.endpoint, self.token, self.timeout = endpoint, token, timeout
         self.session_id: str | None = None
@@ -291,14 +301,19 @@ def compare(current: dict[str, Any], baseline: dict[str, Any], qset: QuerySet) -
     if baseline.get("k") != current["k"]:
         raise EvalError("the baseline used a different k")
     b, c = baseline["summary"], current["summary"]
+    if b["control_recall_at_k"] > b["control_ceiling"]:
+        raise EvalError("the baseline failed its negative control, so it cannot serve as a reference")
     gain = c["hits"] - b["hits"]
     ok_gain = gain >= qset.min_gain_queries
     verdict = "pass" if ok_gain else "FAIL"
     reasons = [f"hits {b['hits']} -> {c['hits']} (gain {gain:+d}, bar +{qset.min_gain_queries}): {verdict}"]
-    ok_token = qset.token_guardrail == "off" or c["token_hits"] >= b["token_hits"]
-    if qset.token_guardrail == "no_loss":
-        reasons.append(f"token hits {b['token_hits']} -> {c['token_hits']} (no loss): {'pass' if ok_token else 'FAIL'}")
     was_hit = {r["id"] for r in baseline["rows"] if r["hit"]}
+    # Per query, not per count: a token gained elsewhere must not mask one lost.
+    lost_tokens = [r["id"] for r in current["rows"] if r["kind"] == "token" and r["id"] in was_hit and not r["hit"]]
+    ok_token = qset.token_guardrail == "off" or not lost_tokens
+    if qset.token_guardrail == "no_loss":
+        reasons.append(f"token queries lost: {', '.join(lost_tokens) or 'none'} (no loss): "
+                       f"{'pass' if ok_token else 'FAIL'}")
     lost = [r["id"] for r in current["rows"] if r["id"] in was_hit and not r["hit"]]
     if lost:
         reasons.append(f"lost vs baseline: {', '.join(lost)}")

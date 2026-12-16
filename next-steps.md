@@ -19,6 +19,38 @@ The miss rate stopped being a trigger once `search` fills with any-word matches 
 
 Trigger: ~30 logged questions. Tracked in #101.
 
+### Scoring: `scripts/recall_eval.py`
+
+The question set is a TOML or YAML file kept outside this repository, since its questions paraphrase private notes (`recall-set*` is git-ignored as a guard). Its SHA-256 is the frozen set's identity: a comparison against a baseline scored on any other file is refused.
+
+```toml
+version = "2027-01"
+k = 5
+index_noise = ["_map.md", "context.md"]   # reported separately, never removed from the score
+
+[bar]                       # committed before the baseline run; never moved afterwards
+min_gain_queries = 3        # one query is ~3 points on 30, so +1 or +2 is noise
+token_guardrail = "no_loss" # exact-identifier queries may not regress
+control_ceiling = 0.2       # default; above it the check cannot fail (exit 2)
+max_empty_share = 0.5       # default; above it the input vanished (exit 3)
+
+[[queries]]
+id = "q01"
+kind = "nl"                 # "nl" one note answers, "multi" spans notes, "token" exact identifier
+source = "log"              # "log", "blind" or "drafted"
+query = "which machine runs the embedding model"
+gold = [{ path = "Infra/Hosts.md", headings = ["Hosts"] }]  # no headings: any section counts
+```
+
+```sh
+SECONDBRAIN_MCP_TOKEN=... scripts/recall_eval.py --set recall-set.toml \
+    --endpoint https://<host>/mcp --record raw-fts5.json --out fts5.json    # baseline
+scripts/recall_eval.py --set recall-set.toml --replay raw-1b.json \
+    --out 1b.json --compare fts5.json                                       # Phase 1b
+```
+
+A hit is a gold path and heading in the top k blocks `search` returns. Exit codes: 0 ok or bar passed, 1 bar failed, 2 the negative control (each query scored against the gold of the next query with a different gold note) beat its ceiling so the check cannot fail, 3 bad input, including an index that returns nothing or an output format the parser no longer reads.
+
 ## Phase 1b detail
 
 Add `sqlite-vec`, `nomic-embed-text` embeddings from an Ollama endpoint on the private network (set by env var, with its caller token), RRF merge, wikilink adjacency table.

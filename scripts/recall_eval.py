@@ -1,0 +1,405 @@
+#!/usr/bin/env python3
+"""Recall@k of the `search` tool on a frozen question set (BRD §14). Usage in next-steps.md."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import sys
+import tomllib
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from typing import Any
+
+EXIT_OK = 0
+EXIT_BAR_FAILED = 1
+EXIT_CANNOT_FAIL = 2  # the negative control scored above its ceiling
+EXIT_BAD_INPUT = 3
+
+# Mirrors server.search's block header: **path** — heading
+_HEADER = re.compile(r"^\*\*(?P<path>[^*\n]+?)\*\*\s+—\s?(?P<heading>.*?)\s*$")
+
+
+class EvalError(Exception):
+    """Any input problem: maps to EXIT_BAD_INPUT."""
+
+
+@dataclass(frozen=True)
+class Gold:
+    path: str
+    headings: tuple[str, ...]  # empty: any section of the note counts
+
+
+@dataclass(frozen=True)
+class Query:
+    id: str
+    kind: str  # "nl" (plain language) or "token" (exact identifier)
+    source: str  # "log", "blind" or "drafted"
+    text: str
+    gold: tuple[Gold, ...]
+
+
+@dataclass(frozen=True)
+class Result:
+    path: str
+    heading: str
+
+
+@dataclass(frozen=True)
+class QuerySet:
+    sha256: str
+    version: str
+    k: int
+    min_gain_queries: int
+    token_guardrail: str
+    index_noise: tuple[str, ...]
+    queries: tuple[Query, ...]
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _gold(qid: str, g: Any) -> Gold:
+    if not isinstance(g, dict) or not isinstance(g.get("path"), str) or not g["path"].strip():
+        raise EvalError(f"{qid} has a gold without a path")
+    heads = g.get("headings", [])
+    if not isinstance(heads, list) or not all(isinstance(h, str) for h in heads):
+        raise EvalError(f"{qid} gold {g['path']}: headings must be a list of strings")
+    return Gold(g["path"].strip(), tuple(h.strip() for h in heads))
+
+
+def load_set(path: str) -> QuerySet:
+    """Load and validate a TOML question set; its SHA-256 identifies the frozen set."""
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+        doc = tomllib.loads(raw.decode("utf-8"))
+    except OSError as e:
+        raise EvalError(f"cannot read set file {path}: {e}") from e
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+        raise EvalError(f"set file is not valid TOML: {e}") from e
+
+    k = doc.get("k", 5)
+    if not isinstance(k, int) or k < 1:
+        raise EvalError("k must be a positive integer")
+    bar = doc.get("bar", {})
+    # The bar is committed in the set, before any run, so a result cannot move it.
+    min_gain = bar.get("min_gain_queries")
+    if not isinstance(min_gain, int) or min_gain < 1:
+        raise EvalError("bar.min_gain_queries must be committed as a positive integer before any run")
+    guardrail = bar.get("token_guardrail", "no_loss")
+    if guardrail not in ("no_loss", "off"):
+        raise EvalError("bar.token_guardrail must be 'no_loss' or 'off'")
+
+    items = doc.get("queries")
+    if not isinstance(items, list):
+        raise EvalError("set file needs [[queries]] entries")
+    queries: list[Query] = []
+    ids: set[str] = set()
+    texts: set[str] = set()
+    for i, item in enumerate(items):
+        qid, text = item.get("id"), item.get("query")
+        if not isinstance(qid, str) or not qid:
+            raise EvalError(f"queries[{i}] has no id")
+        if not isinstance(text, str) or not text.strip():
+            raise EvalError(f"{qid} has no query text")
+        if qid in ids or _norm(text) in texts:
+            raise EvalError(f"{qid} duplicates an earlier id or query")
+        ids.add(qid)
+        texts.add(_norm(text))
+        golds = item.get("gold")
+        if not isinstance(golds, list) or not golds:
+            raise EvalError(f"{qid} has no gold")
+        queries.append(Query(qid, str(item.get("kind", "nl")), str(item.get("source", "unknown")),
+                             text.strip(), tuple(_gold(qid, g) for g in golds)))
+    if len(queries) < 2:
+        raise EvalError("the negative control needs at least two queries")
+
+    return QuerySet(
+        sha256=hashlib.sha256(raw).hexdigest(),
+        version=str(doc.get("version", "unversioned")),
+        k=k,
+        min_gain_queries=min_gain,
+        token_guardrail=guardrail,
+        index_noise=tuple(str(p) for p in doc.get("index_noise", [])),
+        queries=tuple(queries),
+    )
+
+
+def parse_results(raw: str) -> list[Result]:
+    """Ranked results as the client sees them, one per block header; snippet text is ignored."""
+    out = []
+    for block in raw.split("\n\n"):
+        m = _HEADER.match(block.split("\n", 1)[0])
+        if m:
+            out.append(Result(m["path"].strip(), m["heading"].strip()))
+    return out
+
+
+def hit_rank(results: list[Result], golds: tuple[Gold, ...], k: int) -> int | None:
+    """1-based rank of the first gold within the top k, or None."""
+    for rank, r in enumerate(results[:k], start=1):
+        for g in golds:
+            if _norm(r.path) == _norm(g.path) and (
+                not g.headings or any(_norm(r.heading) == _norm(h) for h in g.headings)
+            ):
+                return rank
+    return None
+
+
+class McpClient:
+    """Minimal MCP streamable-HTTP client for the search tool; JSON or SSE replies."""
+
+    def __init__(self, endpoint: str, token: str | None, timeout: float = 30.0) -> None:
+        if not endpoint.startswith(("https://", "http://localhost", "http://127.0.0.1")):
+            raise EvalError("endpoint must be https, or http on localhost for a port-forward")
+        self.endpoint, self.token, self.timeout = endpoint, token, timeout
+        self.session_id: str | None = None
+        self.protocol_version = "2025-06-18"
+        self._id = 0
+
+    def _post(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        if self.session_id:
+            headers["Mcp-Session-Id"] = self.session_id
+            headers["MCP-Protocol-Version"] = self.protocol_version
+        req = urllib.request.Request(self.endpoint, json.dumps(payload).encode(), headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                self.session_id = resp.headers.get("Mcp-Session-Id") or self.session_id
+                body = resp.read().decode("utf-8", errors="replace")
+                ctype = resp.headers.get("Content-Type", "")
+        except urllib.error.HTTPError as e:
+            raise EvalError(f"MCP server answered HTTP {e.code} to {payload['method']}") from e
+        except (urllib.error.URLError, OSError) as e:
+            raise EvalError(f"cannot reach MCP server: {e}") from e
+        if "id" not in payload:
+            return None
+        for msg in _decode_body(body, ctype):
+            if msg.get("id") == payload["id"]:
+                if "error" in msg:
+                    raise EvalError(f"MCP error on {payload['method']}: {msg['error']}")
+                return msg
+        raise EvalError(f"no reply to {payload['method']} in the server's response")
+
+    def _call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        self._id += 1
+        reply = self._post({"jsonrpc": "2.0", "id": self._id, "method": method, "params": params})
+        if reply is None:
+            raise EvalError(f"no reply to {method}")
+        return reply.get("result", {})
+
+    def initialize(self) -> None:
+        result = self._call("initialize", {"protocolVersion": self.protocol_version, "capabilities": {},
+                                           "clientInfo": {"name": "recall-eval", "version": "1"}})
+        self.protocol_version = result.get("protocolVersion", self.protocol_version)
+        self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+    def search(self, query: str) -> str:
+        return _tool_text(self._call("tools/call", {"name": "search", "arguments": {"query": query}}))
+
+
+def _decode_body(body: str, content_type: str) -> list[dict[str, Any]]:
+    if "text/event-stream" in content_type:
+        msgs, data = [], []
+        for line in body.splitlines() + [""]:
+            if line.startswith("data:"):
+                data.append(line[5:].lstrip())
+            elif not line and data:
+                try:
+                    msg = json.loads("\n".join(data))
+                except json.JSONDecodeError:
+                    msg = None
+                if isinstance(msg, dict):
+                    msgs.append(msg)
+                data = []
+        return msgs
+    try:
+        msg = json.loads(body)
+    except json.JSONDecodeError as e:
+        raise EvalError("MCP server sent a body that is neither JSON nor SSE") from e
+    return msg if isinstance(msg, list) else [msg]
+
+
+def _tool_text(result: dict[str, Any]) -> str:
+    if result.get("isError"):
+        raise EvalError(f"search tool returned an error: {result}")
+    structured = result.get("structuredContent")
+    if isinstance(structured, dict) and isinstance(structured.get("result"), str):
+        return structured["result"]
+    return "\n".join(c.get("text", "") for c in result.get("content", []) if c.get("type") == "text")
+
+
+def score(qset: QuerySet, raw: dict[str, str], control_ceiling: float, max_empty_share: float) -> dict[str, Any]:
+    """Score every query and run the negative control on the same responses."""
+    missing = [q.id for q in qset.queries if q.text not in raw]
+    if missing:
+        raise EvalError(f"no response recorded for {', '.join(missing)}")
+    parsed = {q.text: parse_results(raw[q.text]) for q in qset.queries}
+    n = len(qset.queries)
+    empty = sum(1 for q in qset.queries if not parsed[q.text])
+    # An empty index, a degraded server or a changed output format must fail loudly, never score 0.
+    if empty / n > max_empty_share:
+        raise EvalError(f"{empty} of {n} queries parsed to no results: empty index, degraded server, "
+                        "or a changed output format")
+
+    noise = {_norm(p) for p in qset.index_noise}
+    rows = []
+    for q in qset.queries:
+        res = parsed[q.text]
+        rank = hit_rank(res, q.gold, qset.k)
+        rows.append({
+            "id": q.id, "kind": q.kind, "source": q.source, "query": q.text,
+            "hit": rank is not None, "rank": rank,
+            "gold_rank_any_depth": hit_rank(res, q.gold, len(res)),
+            "hit_without_index_noise": hit_rank([r for r in res if _norm(r.path) not in noise], q.gold, qset.k)
+            is not None,
+            "top": [f"{r.path} — {r.heading}" for r in res[: qset.k]],
+        })
+
+    # Negative control: each query is scored against the next query's gold (a derangement).
+    # If that still scores high, a hit cannot be told from chance.
+    qs = qset.queries
+    control = sum(hit_rank(parsed[q.text], qs[(i + 1) % n].gold, qset.k) is not None for i, q in enumerate(qs))
+    hits = sum(r["hit"] for r in rows)
+    tokens = [r for r in rows if r["kind"] == "token"]
+    return {
+        "summary": {
+            "queries": n, "hits": hits, "recall_at_k": round(hits / n, 4),
+            "nl_hits": hits - sum(r["hit"] for r in tokens),
+            "token_queries": len(tokens), "token_hits": sum(r["hit"] for r in tokens),
+            "recall_without_index_noise": round(sum(r["hit_without_index_noise"] for r in rows) / n, 4),
+            "control_hits": control, "control_recall_at_k": round(control / n, 4),
+            "control_ceiling": control_ceiling, "empty_results": empty,
+        },
+        "rows": rows,
+    }
+
+
+def compare(current: dict[str, Any], baseline: dict[str, Any], qset: QuerySet) -> tuple[bool, list[str]]:
+    """Apply the bar committed in the set to a run against its baseline."""
+    if baseline.get("set_sha256") != current["set_sha256"]:
+        raise EvalError("the baseline was scored on a different set file: the set is not frozen")
+    if baseline.get("k") != current["k"]:
+        raise EvalError("the baseline used a different k")
+    b, c = baseline["summary"], current["summary"]
+    gain = c["hits"] - b["hits"]
+    ok_gain = gain >= qset.min_gain_queries
+    verdict = "pass" if ok_gain else "FAIL"
+    reasons = [f"hits {b['hits']} -> {c['hits']} (gain {gain:+d}, bar +{qset.min_gain_queries}): {verdict}"]
+    ok_token = qset.token_guardrail == "off" or c["token_hits"] >= b["token_hits"]
+    if qset.token_guardrail == "no_loss":
+        reasons.append(f"token hits {b['token_hits']} -> {c['token_hits']} (no loss): {'pass' if ok_token else 'FAIL'}")
+    was_hit = {r["id"] for r in baseline["rows"] if r["hit"]}
+    lost = [r["id"] for r in current["rows"] if r["id"] in was_hit and not r["hit"]]
+    if lost:
+        reasons.append(f"lost vs baseline: {', '.join(lost)}")
+    return ok_gain and ok_token, reasons
+
+
+def _read_json(path: str, what: str) -> Any:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, json.JSONDecodeError) as e:
+        raise EvalError(f"cannot read {what} {path}: {e}") from e
+
+
+def load_replay(path: str) -> dict[str, str]:
+    """Recorded responses: {query: raw text} or {query: [[path, heading], ...]}."""
+    data = _read_json(path, "replay file")
+    if not isinstance(data, dict):
+        raise EvalError("replay file must be a JSON object keyed by query text")
+    out = {}
+    for query, value in data.items():
+        if isinstance(value, str):
+            out[query] = value
+        elif isinstance(value, list) and all(
+            isinstance(p, list) and len(p) == 2 and all(isinstance(x, str) for x in p) for p in value
+        ):
+            out[query] = "\n\n".join(f"**{p}** — {h}" for p, h in value)
+        else:
+            raise EvalError(f"replay entry for {query!r} must be text or [path, heading] pairs")
+    return out
+
+
+def _print_report(report: dict[str, Any]) -> None:
+    s, k = report["summary"], report["k"]
+    print(f"set {report['set_version']} sha256 {report['set_sha256'][:12]}  k={k}  source={report['source']}")
+    print(f"recall@{k}: {s['hits']}/{s['queries']} = {s['recall_at_k']:.0%}  "
+          f"(plain language {s['nl_hits']}/{s['queries'] - s['token_queries']}, "
+          f"tokens {s['token_hits']}/{s['token_queries']})")
+    print(f"without index noise (informational): {s['recall_without_index_noise']:.0%}")
+    print(f"negative control: {s['control_hits']}/{s['queries']} = {s['control_recall_at_k']:.0%}  "
+          f"ceiling {s['control_ceiling']:.0%}")
+    for r in report["rows"]:
+        if not r["hit"]:
+            deeper = r["gold_rank_any_depth"]
+            print(f"  MISS {r['id']} [{r['kind']}] {r['query']!r}: "
+                  f"{f'gold at rank {deeper}' if deeper else 'gold not returned'}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Recall@k of the search tool on a frozen question set.")
+    ap.add_argument("--set", required=True, help="question set (TOML)")
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--endpoint", help="MCP streamable-HTTP endpoint")
+    src.add_argument("--replay", help="JSON file of recorded responses")
+    ap.add_argument("--token-env", default="SECONDBRAIN_MCP_TOKEN", help="env var holding the bearer token")
+    ap.add_argument("--record", help="write the raw live responses here")
+    ap.add_argument("--out", help="write the scored report (JSON) here")
+    ap.add_argument("--compare", help="baseline report (JSON) to apply the committed bar against")
+    ap.add_argument("--control-ceiling", type=float, default=0.2)
+    ap.add_argument("--max-empty-share", type=float, default=0.5)
+    args = ap.parse_args(argv)
+
+    try:
+        qset = load_set(args.set)
+        if args.endpoint:
+            client = McpClient(args.endpoint, os.environ.get(args.token_env))
+            client.initialize()
+            raw = {q.text: client.search(q.text) for q in qset.queries}
+            if args.record:
+                with open(args.record, "w", encoding="utf-8") as fh:
+                    json.dump(raw, fh, ensure_ascii=False, indent=1)
+            source = "live"
+        else:
+            raw = load_replay(args.replay)
+            source = f"replay:{os.path.basename(args.replay)}"
+
+        report = {
+            "scored_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+            "source": source, "set_version": qset.version, "set_sha256": qset.sha256, "k": qset.k,
+            **score(qset, raw, args.control_ceiling, args.max_empty_share),
+        }
+        if args.out:
+            with open(args.out, "w", encoding="utf-8") as fh:
+                json.dump(report, fh, ensure_ascii=False, indent=1)
+        _print_report(report)
+
+        if report["summary"]["control_recall_at_k"] > args.control_ceiling:
+            print("FAIL: the negative control scored above its ceiling; a hit cannot be told from chance.")
+            return EXIT_CANNOT_FAIL
+        if not args.compare:
+            return EXIT_OK
+        baseline = _read_json(args.compare, "baseline")
+        passed, reasons = compare(report, baseline, qset)
+        for line in reasons:
+            print(f"  {line}")
+        print("BAR: PASS" if passed else "BAR: FAIL")
+        return EXIT_OK if passed else EXIT_BAR_FAILED
+    except EvalError as e:
+        print(f"recall_eval: {e}", file=sys.stderr)
+        return EXIT_BAD_INPUT
+
+
+if __name__ == "__main__":
+    sys.exit(main())

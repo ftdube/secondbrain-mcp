@@ -325,7 +325,6 @@ def score(qset: QuerySet, raw: dict[str, str]) -> dict[str, Any]:
     return {
         "summary": {
             "queries": n, "hits": hits, "recall_at_k": round(hits / n, 4),
-            "nl_hits": hits - sum(r["hit"] for r in tokens),
             "by_kind": {k: {"queries": len(v), "hits": sum(r["hit"] for r in v)} for k, v in by_kind.items()},
             "token_queries": len(tokens), "token_hits": sum(r["hit"] for r in tokens),
             "recall_without_index_noise": round(sum(r["hit_without_index_noise"] for r in rows) / n, 4),
@@ -336,24 +335,41 @@ def score(qset: QuerySet, raw: dict[str, str]) -> dict[str, Any]:
     }
 
 
+def _is_count(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def control_failed(summary: dict[str, Any], qset: QuerySet) -> bool:
+    """Unrounded control rate against the set's own ceiling; the rounded field is display only."""
+    return summary["control_hits"] / summary["control_pairs"] > qset.control_ceiling
+
+
 def compare(current: dict[str, Any], baseline: dict[str, Any], qset: QuerySet) -> tuple[bool, list[str]]:
     """Apply the bar committed in the set to a run against its baseline."""
-    if not (isinstance(baseline, dict) and isinstance(baseline.get("summary"), dict) and isinstance(baseline.get("rows"), list)
-            and {"hits", "control_recall_at_k", "control_ceiling"} <= baseline["summary"].keys()
-            and all(isinstance(r, dict) and {"id", "hit"} <= r.keys() for r in baseline["rows"])):
+    # Everything the decision uses comes from the frozen set or the baseline's per-query rows,
+    # never from numbers or thresholds recorded in the baseline's summary.
+    summary = baseline.get("summary") if isinstance(baseline, dict) else None
+    rows = baseline.get("rows") if isinstance(baseline, dict) else None
+    if not (isinstance(summary, dict) and isinstance(rows, list)
+            and all(isinstance(r, dict) and isinstance(r.get("id"), str) and isinstance(r.get("hit"), bool)
+                    for r in rows)
+            and _is_count(summary.get("control_hits")) and _is_count(summary.get("control_pairs"))
+            and summary["control_pairs"] > 0):
         raise EvalError("the baseline is not a report written by --out")
     if baseline.get("set_sha256") != current["set_sha256"]:
         raise EvalError("the baseline was scored on a different set file: the set is not frozen")
     if baseline.get("k") != current["k"]:
         raise EvalError("the baseline used a different k")
-    b, c = baseline["summary"], current["summary"]
-    if b["control_recall_at_k"] > b["control_ceiling"]:
+    if sorted(r["id"] for r in rows) != sorted(r["id"] for r in current["rows"]):
+        raise EvalError("the baseline's queries differ from the set's")
+    if control_failed(summary, qset):
         raise EvalError("the baseline failed its negative control, so it cannot serve as a reference")
-    gain = c["hits"] - b["hits"]
+    b_hits, c_hits = sum(r["hit"] for r in rows), current["summary"]["hits"]
+    gain = c_hits - b_hits
     ok_gain = gain >= qset.min_gain_queries
     verdict = "pass" if ok_gain else "FAIL"
-    reasons = [f"hits {b['hits']} -> {c['hits']} (gain {gain:+d}, bar +{qset.min_gain_queries}): {verdict}"]
-    was_hit = {r["id"] for r in baseline["rows"] if r["hit"]}
+    reasons = [f"hits {b_hits} -> {c_hits} (gain {gain:+d}, bar +{qset.min_gain_queries}): {verdict}"]
+    was_hit = {r["id"] for r in rows if r["hit"]}
     # Per query, not per count: a token gained elsewhere must not mask one lost.
     lost_tokens = [r["id"] for r in current["rows"] if r["kind"] == "token" and r["id"] in was_hit and not r["hit"]]
     ok_token = qset.token_guardrail == "off" or not lost_tokens
@@ -444,7 +460,7 @@ def main(argv: list[str] | None = None) -> int:
                 json.dump(report, fh, ensure_ascii=False, indent=1)
         _print_report(report)
 
-        if report["summary"]["control_recall_at_k"] > qset.control_ceiling:
+        if control_failed(report["summary"], qset):
             print("FAIL: the negative control scored above its ceiling; a hit cannot be told from chance.")
             return EXIT_CANNOT_FAIL
         if not args.compare:

@@ -246,3 +246,32 @@ def test_yaml_set_with_multi_kind(files, tmp_path):
     by_kind = json.loads(out.read_text())["summary"]["by_kind"]
     assert by_kind == {"nl": {"queries": 6, "hits": 1}, "multi": {"queries": 1, "hits": 1},
                        "token": {"queries": 3, "hits": 1}}
+
+
+# BRD: §14 (the set owns the thresholds; a baseline's summary cannot relax them)
+def test_baseline_cannot_relax_the_frozen_ceiling(files, tmp_path):
+    set_path = files("s.toml", _set_toml(k=N))
+    base = tmp_path / "base.json"
+    assert _run("--set", set_path, "--replay", files("b.json", _replay(set(), everything=True)),
+                "--out", str(base)) == rv.EXIT_CANNOT_FAIL
+    report = json.loads(base.read_text())
+    report["summary"]["control_ceiling"] = 1.0
+    report["summary"]["control_recall_at_k"] = 0.0
+    base.write_text(json.dumps(report))
+    assert _run("--set", set_path, "--replay", files("c.json", _replay(set(range(N)))),
+                "--compare", str(base)) == rv.EXIT_BAD_INPUT
+
+
+# BRD: §14
+def test_baseline_with_other_queries_is_bad_input(baseline, files):
+    set_path, base = baseline
+    report = json.loads(Path(base).read_text())
+    report["rows"] = report["rows"][:-1]
+    assert _run("--set", set_path, "--replay", files("c.json", _replay(set(range(N)))),
+                "--compare", files("b2.json", report)) == rv.EXIT_BAD_INPUT
+
+
+# BRD: §14 (a rate just above the ceiling must not round down to it)
+def test_control_decision_is_not_rounded():
+    qset = rv.QuerySet("x", "v", 5, 3, 0.33332, 0.5, "no_loss", (), ())
+    assert rv.control_failed({"control_hits": 1, "control_pairs": 3}, qset)

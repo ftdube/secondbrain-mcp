@@ -57,6 +57,8 @@ class QuerySet:
     version: str
     k: int
     min_gain_queries: int
+    control_ceiling: float
+    max_empty_share: float
     token_guardrail: str
     index_noise: tuple[str, ...]
     queries: tuple[Query, ...]
@@ -90,10 +92,19 @@ def load_set(path: str) -> QuerySet:
     if not isinstance(k, int) or k < 1:
         raise EvalError("k must be a positive integer")
     bar = doc.get("bar", {})
+    if not isinstance(bar, dict):
+        raise EvalError("bar must be a table")
     # The bar is committed in the set, before any run, so a result cannot move it.
     min_gain = bar.get("min_gain_queries")
-    if not isinstance(min_gain, int) or min_gain < 1:
+    if not isinstance(min_gain, int) or isinstance(min_gain, bool) or min_gain < 1:
         raise EvalError("bar.min_gain_queries must be committed as a positive integer before any run")
+    # Thresholds live in the frozen set, not on the command line, so a run cannot loosen them.
+    ceilings = {}
+    for key, default in (("control_ceiling", 0.2), ("max_empty_share", 0.5)):
+        val = bar.get(key, default)
+        if isinstance(val, bool) or not isinstance(val, int | float) or not 0 <= val < 1:
+            raise EvalError(f"bar.{key} must be a number from 0 up to, not including, 1")
+        ceilings[key] = float(val)
     guardrail = bar.get("token_guardrail", "no_loss")
     if guardrail not in ("no_loss", "off"):
         raise EvalError("bar.token_guardrail must be 'no_loss' or 'off'")
@@ -132,6 +143,7 @@ def load_set(path: str) -> QuerySet:
         version=str(doc.get("version", "unversioned")),
         k=k,
         min_gain_queries=min_gain,
+        **ceilings,
         token_guardrail=guardrail,
         index_noise=tuple(str(p) for p in doc.get("index_noise", [])),
         queries=tuple(queries),
@@ -248,7 +260,7 @@ def _tool_text(result: dict[str, Any]) -> str:
     return "\n".join(c.get("text", "") for c in result.get("content", []) if c.get("type") == "text")
 
 
-def score(qset: QuerySet, raw: dict[str, str], control_ceiling: float, max_empty_share: float) -> dict[str, Any]:
+def score(qset: QuerySet, raw: dict[str, str]) -> dict[str, Any]:
     """Score every query and run the negative control on the same responses."""
     missing = [q.id for q in qset.queries if q.text not in raw]
     if missing:
@@ -257,7 +269,7 @@ def score(qset: QuerySet, raw: dict[str, str], control_ceiling: float, max_empty
     n = len(qset.queries)
     empty = sum(1 for q in qset.queries if not parsed[q.text])
     # An empty index, a degraded server or a changed output format must fail loudly, never score 0.
-    if empty / n > max_empty_share:
+    if empty / n > qset.max_empty_share:
         raise EvalError(f"{empty} of {n} queries parsed to no results: empty index, degraded server, "
                         "or a changed output format")
 
@@ -275,10 +287,19 @@ def score(qset: QuerySet, raw: dict[str, str], control_ceiling: float, max_empty
             "top": [f"{r.path} — {r.heading}" for r in res[: qset.k]],
         })
 
-    # Negative control: each query is scored against the next query's gold (a derangement).
+    # Negative control: each query is scored against the gold of the next query that shares
+    # no gold path with it, so two questions answered by one note never count as chance.
     # If that still scores high, a hit cannot be told from chance.
     qs = qset.queries
-    control = sum(hit_rank(parsed[q.text], qs[(i + 1) % n].gold, qset.k) is not None for i, q in enumerate(qs))
+    paths = [{_norm(g.path) for g in q.gold} for q in qs]
+    control = pairs = 0
+    for i, q in enumerate(qs):
+        j = next((j % n for j in range(i + 1, i + n) if not paths[i] & paths[j % n]), None)
+        if j is not None:
+            pairs += 1
+            control += hit_rank(parsed[q.text], qs[j].gold, qset.k) is not None
+    if pairs < 2:
+        raise EvalError("the negative control needs at least two queries with distinct gold notes")
     hits = sum(r["hit"] for r in rows)
     tokens = [r for r in rows if r["kind"] == "token"]
     return {
@@ -287,8 +308,8 @@ def score(qset: QuerySet, raw: dict[str, str], control_ceiling: float, max_empty
             "nl_hits": hits - sum(r["hit"] for r in tokens),
             "token_queries": len(tokens), "token_hits": sum(r["hit"] for r in tokens),
             "recall_without_index_noise": round(sum(r["hit_without_index_noise"] for r in rows) / n, 4),
-            "control_hits": control, "control_recall_at_k": round(control / n, 4),
-            "control_ceiling": control_ceiling, "empty_results": empty,
+            "control_hits": control, "control_pairs": pairs, "control_recall_at_k": round(control / pairs, 4),
+            "control_ceiling": qset.control_ceiling, "empty_results": empty,
         },
         "rows": rows,
     }
@@ -296,6 +317,10 @@ def score(qset: QuerySet, raw: dict[str, str], control_ceiling: float, max_empty
 
 def compare(current: dict[str, Any], baseline: dict[str, Any], qset: QuerySet) -> tuple[bool, list[str]]:
     """Apply the bar committed in the set to a run against its baseline."""
+    if not (isinstance(baseline, dict) and isinstance(baseline.get("summary"), dict) and isinstance(baseline.get("rows"), list)
+            and {"hits", "control_recall_at_k", "control_ceiling"} <= baseline["summary"].keys()
+            and all(isinstance(r, dict) and {"id", "hit"} <= r.keys() for r in baseline["rows"])):
+        raise EvalError("the baseline is not a report written by --out")
     if baseline.get("set_sha256") != current["set_sha256"]:
         raise EvalError("the baseline was scored on a different set file: the set is not frozen")
     if baseline.get("k") != current["k"]:
@@ -353,7 +378,7 @@ def _print_report(report: dict[str, Any]) -> None:
           f"(plain language {s['nl_hits']}/{s['queries'] - s['token_queries']}, "
           f"tokens {s['token_hits']}/{s['token_queries']})")
     print(f"without index noise (informational): {s['recall_without_index_noise']:.0%}")
-    print(f"negative control: {s['control_hits']}/{s['queries']} = {s['control_recall_at_k']:.0%}  "
+    print(f"negative control: {s['control_hits']}/{s['control_pairs']} = {s['control_recall_at_k']:.0%}  "
           f"ceiling {s['control_ceiling']:.0%}")
     for r in report["rows"]:
         if not r["hit"]:
@@ -372,8 +397,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--record", help="write the raw live responses here")
     ap.add_argument("--out", help="write the scored report (JSON) here")
     ap.add_argument("--compare", help="baseline report (JSON) to apply the committed bar against")
-    ap.add_argument("--control-ceiling", type=float, default=0.2)
-    ap.add_argument("--max-empty-share", type=float, default=0.5)
     args = ap.parse_args(argv)
 
     try:
@@ -393,14 +416,14 @@ def main(argv: list[str] | None = None) -> int:
         report = {
             "scored_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
             "source": source, "set_version": qset.version, "set_sha256": qset.sha256, "k": qset.k,
-            **score(qset, raw, args.control_ceiling, args.max_empty_share),
+            **score(qset, raw),
         }
         if args.out:
             with open(args.out, "w", encoding="utf-8") as fh:
                 json.dump(report, fh, ensure_ascii=False, indent=1)
         _print_report(report)
 
-        if report["summary"]["control_recall_at_k"] > args.control_ceiling:
+        if report["summary"]["control_recall_at_k"] > qset.control_ceiling:
             print("FAIL: the negative control scored above its ceiling; a hit cannot be told from chance.")
             return EXIT_CANNOT_FAIL
         if not args.compare:

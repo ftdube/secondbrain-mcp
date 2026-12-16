@@ -31,6 +31,8 @@ index_noise = ["_map.md", "context.md"]   # reported separately, never removed f
 [bar]                       # committed before the baseline run; never moved afterwards
 min_gain_queries = 3        # one query is ~3 points on 30, so +1 or +2 is noise
 token_guardrail = "no_loss" # exact-identifier queries may not regress
+control_ceiling = 0.2       # default; above it the check cannot fail (exit 2)
+max_empty_share = 0.5       # default; above it the input vanished (exit 3)
 
 [[queries]]
 id = "q01"
@@ -47,7 +49,7 @@ scripts/recall_eval.py --set recall-set.toml --replay raw-1b.json \
     --out 1b.json --compare fts5.json                                       # Phase 1b
 ```
 
-A hit is a gold path and heading in the top k blocks `search` returns. Exit codes: 0 ok or bar passed, 1 bar failed, 2 the negative control (each query scored against the next one's gold) beat its 20% ceiling so the check cannot fail, 3 bad input, including an index that returns nothing or an output format the parser no longer reads.
+A hit is a gold path and heading in the top k blocks `search` returns. Exit codes: 0 ok or bar passed, 1 bar failed, 2 the negative control (each query scored against the gold of the next query with a different gold note) beat its ceiling so the check cannot fail, 3 bad input, including an index that returns nothing or an output format the parser no longer reads.
 
 ## Phase 1b detail
 

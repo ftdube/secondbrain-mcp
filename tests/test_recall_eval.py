@@ -134,6 +134,10 @@ def test_edited_set_refuses_to_compare(baseline, files, capsys):
     ('[[queries]]\nid = "a"\nquery = "x"\ngold = [{ path = "a.md" }]\n', "min_gain_queries"),
     ('[bar]\nmin_gain_queries = 3\n[[queries]]\nid = "a"\nquery = "x"\ngold = []\n', "no gold"),
     ('queries = [1]\n[bar]\nmin_gain_queries = 3\n', "not a table"),
+    ('bar = []\n', "bar must be a table"),
+    ('[bar]\nmin_gain_queries = true\n', "min_gain_queries"),
+    ('[bar]\nmin_gain_queries = 3\ncontrol_ceiling = 1\n', "control_ceiling"),
+    ('[bar]\nmin_gain_queries = 3\nmax_empty_share = 1.0\n', "max_empty_share"),
     ('[bar]\nmin_gain_queries = 3\n[[queries]]\nid = "a"\nkind = "tokne"\nquery = "x"\n'
      + 'gold = [{ path = "a.md" }]\n', "kind"),
     ('[bar]\nmin_gain_queries = 3\n[[queries]]\nid = "a"\nquery = "x"\ngold = [{ path = "a.md" }]\n'
@@ -211,3 +215,21 @@ def test_baseline_that_failed_its_control_is_refused(files, tmp_path, capsys):
     assert _run("--set", set_path, "--replay", files("c.json", _replay(set(range(N)))),
                 "--compare", str(base)) == rv.EXIT_BAD_INPUT
     assert "negative control" in capsys.readouterr().err
+
+
+# BRD: §14 (two questions answered by one note are not chance agreement)
+def test_control_skips_questions_sharing_a_gold_note(files):
+    golds = ["n0", "n0", "n2", "n3"]
+    toml = "[bar]\nmin_gain_queries = 3\n" + "".join(
+        f'[[queries]]\nid = "q{i}"\nquery = "question {i}"\ngold = [{{ path = "{g}.md" }}]\n'
+        for i, g in enumerate(golds))
+    replay = {f"question {i}": [[f"{g}.md", "H"], ["filler.md", "Other"]] for i, g in enumerate(golds)}
+    assert _run("--set", files("s.toml", toml), "--replay", files("r.json", replay)) == rv.EXIT_OK
+
+
+# BRD: §14
+@pytest.mark.parametrize("report", [{}, [], {"set_sha256": "x", "summary": {}, "rows": []}])
+def test_malformed_baseline_is_bad_input(files, report):
+    replay = _replay(set(range(7)))
+    assert _run("--set", files("s.toml", _set_toml()), "--replay", files("r.json", replay),
+                "--compare", files("b.json", report)) == rv.EXIT_BAD_INPUT

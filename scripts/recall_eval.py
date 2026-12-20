@@ -190,7 +190,8 @@ def hit_rank(results: list[Result], golds: tuple[Gold, ...], k: int) -> int | No
     """1-based rank of the first gold within the top k, or None."""
     for rank, r in enumerate(results[:k], start=1):
         for g in golds:
-            if _norm(r.path) == _norm(g.path) and (
+            # Paths match exactly: the vault lives on a case-sensitive filesystem.
+            if r.path == g.path and (
                 not g.headings or any(_norm(r.heading) == _norm(h) for h in g.headings)
             ):
                 return rank
@@ -323,7 +324,7 @@ def score(qset: QuerySet, raw: dict[str, str]) -> dict[str, Any]:
         raise EvalError(f"{empty} of {n} queries parsed to no results: empty index, degraded server, "
                         "or a changed output format")
 
-    noise = {_norm(p) for p in qset.index_noise}
+    noise = {p.strip() for p in qset.index_noise}
     rows = []
     for q in qset.queries:
         res = parsed[q.text]
@@ -332,7 +333,7 @@ def score(qset: QuerySet, raw: dict[str, str]) -> dict[str, Any]:
             "id": q.id, "kind": q.kind, "source": q.source, "query": q.text,
             "hit": rank is not None, "rank": rank,
             "gold_rank_any_depth": hit_rank(res, q.gold, len(res)),
-            "hit_without_index_noise": hit_rank([r for r in res if _norm(r.path) not in noise], q.gold, qset.k)
+            "hit_without_index_noise": hit_rank([r for r in res if r.path not in noise], q.gold, qset.k)
             is not None,
             "top": [f"{r.path} — {r.heading}" for r in res[: qset.k]],
         })
@@ -341,7 +342,7 @@ def score(qset: QuerySet, raw: dict[str, str]) -> dict[str, Any]:
     # no gold path with it, so two questions answered by one note never count as chance.
     # If that still scores high, a hit cannot be told from chance.
     qs = qset.queries
-    paths = [{_norm(g.path) for g in q.gold} for q in qs]
+    paths = [{g.path for g in q.gold} for q in qs]
     control = pairs = 0
     for i, q in enumerate(qs):
         j = next((j % n for j in range(i + 1, i + n) if not paths[i] & paths[j % n]), None)

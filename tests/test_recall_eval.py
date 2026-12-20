@@ -367,3 +367,10 @@ def test_non_object_result_is_bad_input(monkeypatch):
     monkeypatch.setattr(client, "_post", lambda payload: {"jsonrpc": "2.0", "id": payload["id"], "result": 5})
     with pytest.raises(rv.EvalError, match="malformed"):
         client.initialize()
+
+
+# BRD: §14 (note paths are case-sensitive on the server, headings are not)
+def test_path_match_is_case_sensitive():
+    gold = (rv.Gold("Notes/a.md", ("Heading",)),)
+    assert rv.hit_rank([rv.Result("notes/A.md", "Heading")], gold, 5) is None
+    assert rv.hit_rank([rv.Result("Notes/a.md", " heading ")], gold, 5) == 1

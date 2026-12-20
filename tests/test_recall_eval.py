@@ -346,3 +346,24 @@ def test_report_is_private_to_its_owner(files, tmp_path):
 def test_malformed_tool_result_is_bad_input(result):
     with pytest.raises(rv.EvalError, match="malformed"):
         rv._tool_text(result)
+
+
+# BRD: §14 (a malformed endpoint is bad input, never a traceback)
+@pytest.mark.parametrize("endpoint", ["http://[::1/mcp", "https://host:abc/mcp", "https://host:99999/mcp"])
+def test_malformed_endpoint_is_bad_input(endpoint):
+    with pytest.raises(rv.EvalError, match="endpoint"):
+        rv.McpClient(endpoint, None)
+
+
+# BRD: §14 (a reply that is not a JSON-RPC object is bad input)
+@pytest.mark.parametrize("body", ["[1]", "5", '"x"'])
+def test_non_object_reply_is_bad_input(body):
+    with pytest.raises(rv.EvalError, match="JSON-RPC"):
+        rv._decode_body(body, "application/json")
+
+
+def test_non_object_result_is_bad_input(monkeypatch):
+    client = rv.McpClient("https://mcp.example.com/mcp", None)
+    monkeypatch.setattr(client, "_post", lambda payload: {"jsonrpc": "2.0", "id": payload["id"], "result": 5})
+    with pytest.raises(rv.EvalError, match="malformed"):
+        client.initialize()

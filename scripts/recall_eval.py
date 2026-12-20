@@ -210,7 +210,11 @@ class McpClient:
     """Minimal MCP streamable-HTTP client for the search tool; JSON or SSE replies."""
 
     def __init__(self, endpoint: str, token: str | None, timeout: float = 30.0) -> None:
-        url = urllib.parse.urlsplit(endpoint)
+        try:
+            url = urllib.parse.urlsplit(endpoint)
+            url.port  # noqa: B018 - parses the port, raising ValueError on a bad one
+        except ValueError as e:
+            raise EvalError(f"malformed endpoint {endpoint!r}: {e}") from e
         # The bearer token goes in cleartext over http, so only to an exact loopback host.
         if not url.hostname or not (
             url.scheme == "https" or (url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1"))
@@ -252,7 +256,10 @@ class McpClient:
         reply = self._post({"jsonrpc": "2.0", "id": self._id, "method": method, "params": params})
         if reply is None:
             raise EvalError(f"no reply to {method}")
-        return reply.get("result", {})
+        result = reply.get("result", {})
+        if not isinstance(result, dict):
+            raise EvalError(f"MCP server sent a malformed result to {method}")
+        return result
 
     def initialize(self) -> None:
         result = self._call("initialize", {"protocolVersion": self.protocol_version, "capabilities": {},
@@ -283,7 +290,10 @@ def _decode_body(body: str, content_type: str) -> list[dict[str, Any]]:
         msg = json.loads(body)
     except json.JSONDecodeError as e:
         raise EvalError("MCP server sent a body that is neither JSON nor SSE") from e
-    return msg if isinstance(msg, list) else [msg]
+    msgs = msg if isinstance(msg, list) else [msg]
+    if not all(isinstance(m, dict) for m in msgs):
+        raise EvalError("MCP server sent JSON that is not a JSON-RPC message")
+    return msgs
 
 
 def _tool_text(result: Any) -> str:

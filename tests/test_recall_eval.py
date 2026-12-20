@@ -275,3 +275,42 @@ def test_baseline_with_other_queries_is_bad_input(baseline, files):
 def test_control_decision_is_not_rounded():
     qset = rv.QuerySet("x", "v", 5, 3, 0.33332, 0.5, "no_loss", (), ())
     assert rv.control_failed({"control_hits": 1, "control_pairs": 3}, qset)
+
+
+class _Redirect(BaseHTTPRequestHandler):
+    target = ""
+    seen_auth: ClassVar[list] = []
+
+    def do_POST(self):
+        self.send_response(302)
+        self.send_header("Location", self.target)
+        self.end_headers()
+
+    def do_GET(self):
+        self.seen_auth.append(self.headers.get("Authorization"))
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+# BRD: §14 (a redirect must not carry the bearer token to another host)
+def test_redirect_is_refused_and_token_stays_put(files, monkeypatch):
+    srv = HTTPServer(("127.0.0.1", 0), _Redirect)
+    _Redirect.target = f"http://127.0.0.1:{srv.server_port}/elsewhere"
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setenv("SECONDBRAIN_MCP_TOKEN", "t0k")
+    try:
+        code = _run("--set", files("s.toml", _set_toml()), "--endpoint", f"http://127.0.0.1:{srv.server_port}/mcp")
+    finally:
+        srv.shutdown()
+    assert code == rv.EXIT_BAD_INPUT
+    assert _Redirect.seen_auth == []
+
+
+# BRD: §14 (exit 1 means only that the bar failed)
+def test_unwritable_out_is_bad_input(files, tmp_path):
+    code = _run("--set", files("s.toml", _set_toml()), "--replay", files("r.json", _replay(set(range(N)))),
+                "--out", str(tmp_path / "missing" / "r.json"))
+    assert code == rv.EXIT_BAD_INPUT

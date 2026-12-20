@@ -17,7 +17,8 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
-# nl: one note answers; multi: the answer spans notes; token: exact-identifier guardrail.
+# nl: one note answers; multi: the answer spans notes, and any one listed gold in the top k
+# counts (by_kind reports it apart); token: exact-identifier guardrail.
 KINDS = ("nl", "multi", "token")
 
 EXIT_OK = 0
@@ -190,6 +191,15 @@ def hit_rank(results: list[Result], golds: tuple[Gold, ...], k: int) -> int | No
     return None
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    # urllib would resend the Authorization header to whatever host a redirect names.
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 class McpClient:
     """Minimal MCP streamable-HTTP client for the search tool; JSON or SSE replies."""
 
@@ -214,7 +224,7 @@ class McpClient:
             headers["MCP-Protocol-Version"] = self.protocol_version
         req = urllib.request.Request(self.endpoint, json.dumps(payload).encode(), headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with _OPENER.open(req, timeout=self.timeout) as resp:
                 self.session_id = resp.headers.get("Mcp-Session-Id") or self.session_id
                 body = resp.read().decode("utf-8", errors="replace")
                 ctype = resp.headers.get("Content-Type", "")
@@ -390,6 +400,14 @@ def _read_json(path: str, what: str) -> Any:
         raise EvalError(f"cannot read {what} {path}: {e}") from e
 
 
+def _write_json(path: str, data: Any, what: str) -> None:
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=1)
+    except OSError as e:
+        raise EvalError(f"cannot write {what} {path}: {e}") from e
+
+
 def load_replay(path: str) -> dict[str, str]:
     """Recorded responses: {query: raw text} or {query: [[path, heading], ...]}."""
     data = _read_json(path, "replay file")
@@ -426,7 +444,7 @@ def _print_report(report: dict[str, Any]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Recall@k of the search tool on a frozen question set.")
-    ap.add_argument("--set", required=True, help="question set (TOML)")
+    ap.add_argument("--set", required=True, help="question set (TOML or YAML)")
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--endpoint", help="MCP streamable-HTTP endpoint")
     src.add_argument("--replay", help="JSON file of recorded responses")
@@ -443,8 +461,7 @@ def main(argv: list[str] | None = None) -> int:
             client.initialize()
             raw = {q.text: client.search(q.text) for q in qset.queries}
             if args.record:
-                with open(args.record, "w", encoding="utf-8") as fh:
-                    json.dump(raw, fh, ensure_ascii=False, indent=1)
+                _write_json(args.record, raw, "recording")
             source = "live"
         else:
             raw = load_replay(args.replay)
@@ -456,8 +473,7 @@ def main(argv: list[str] | None = None) -> int:
             **score(qset, raw),
         }
         if args.out:
-            with open(args.out, "w", encoding="utf-8") as fh:
-                json.dump(report, fh, ensure_ascii=False, indent=1)
+            _write_json(args.out, report, "report")
         _print_report(report)
 
         if control_failed(report["summary"], qset):

@@ -175,7 +175,9 @@ def parse_results(raw: str) -> list[Result]:
     out = []
     for block in raw.split("\n\n"):
         m = _HEADER.match(block.split("\n", 1)[0])
-        if m:
+        # A snippet keeps a note's blank lines, so a bold lead line like "**Tip** — ..." can open
+        # a block; only an indexed note path (*.md) is a result.
+        if m and m["path"].strip().casefold().endswith(".md"):
             out.append(Result(m["path"].strip(), m["heading"].strip()))
     return out
 
@@ -401,8 +403,11 @@ def _read_json(path: str, what: str) -> Any:
 
 
 def _write_json(path: str, data: Any, what: str) -> None:
+    # The file names private questions and vault paths: owner-only, also when it already exists.
     try:
-        with open(path, "w", encoding="utf-8") as fh:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            os.fchmod(fd, 0o600)
             json.dump(data, fh, ensure_ascii=False, indent=1)
     except OSError as e:
         raise EvalError(f"cannot write {what} {path}: {e}") from e

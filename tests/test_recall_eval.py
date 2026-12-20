@@ -314,3 +314,25 @@ def test_unwritable_out_is_bad_input(files, tmp_path):
     code = _run("--set", files("s.toml", _set_toml()), "--replay", files("r.json", _replay(set(range(N)))),
                 "--out", str(tmp_path / "missing" / "r.json"))
     assert code == rv.EXIT_BAD_INPUT
+
+
+# BRD: §14 (a bold lead line in a note's snippet is not a result)
+def test_bold_lead_line_in_a_snippet_is_not_a_result(tmp_path, monkeypatch):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "a.md").write_text("# Alpha\n\nkiwi orchard\n\n**Tip** — water the kiwi weekly")
+    db = tmp_path / "index.db"
+    server.build_index(vault, db)
+    monkeypatch.setattr(server, "DB_PATH", db)
+    assert [r.path for r in rv.parse_results(server.search("kiwi"))] == ["a.md"]
+
+
+# BRD: §14 (reports name private questions and notes)
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+def test_report_is_private_to_its_owner(files, tmp_path):
+    out = tmp_path / "r.json"
+    out.write_text("{}")
+    out.chmod(0o644)
+    _run("--set", files("s.toml", _set_toml()), "--replay", files("r.json", _replay(set(range(N)))),
+         "--out", str(out))
+    assert out.stat().st_mode & 0o777 == 0o600

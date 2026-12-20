@@ -136,6 +136,7 @@ def test_edited_set_refuses_to_compare(baseline, files, capsys):
     ('queries = [1]\n[bar]\nmin_gain_queries = 3\n', "not a table"),
     ('bar = []\n', "bar must be a table"),
     ('[bar]\nmin_gain_queries = true\n', "min_gain_queries"),
+    ('k = true\n[bar]\nmin_gain_queries = 3\n', "k must be"),
     ('[bar]\nmin_gain_queries = 3\ncontrol_ceiling = 1\n', "control_ceiling"),
     ('[bar]\nmin_gain_queries = 3\nmax_empty_share = 1.0\n', "max_empty_share"),
     ('[bar]\nmin_gain_queries = 3\n[[queries]]\nid = "a"\nkind = "tokne"\nquery = "x"\n'

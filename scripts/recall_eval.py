@@ -109,7 +109,7 @@ def load_set(path: str) -> QuerySet:
         raise EvalError("set file must be a table of settings and queries")
 
     k = doc.get("k", 5)
-    if not isinstance(k, int) or k < 1:
+    if not isinstance(k, int) or isinstance(k, bool) or k < 1:
         raise EvalError("k must be a positive integer")
     bar = doc.get("bar", {})
     if not isinstance(bar, dict):

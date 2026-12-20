@@ -129,6 +129,10 @@ def load_set(path: str) -> QuerySet:
     if guardrail not in ("no_loss", "off"):
         raise EvalError("bar.token_guardrail must be 'no_loss' or 'off'")
 
+    noise = doc.get("index_noise", [])
+    if not isinstance(noise, list) or not all(isinstance(p, str) for p in noise):
+        raise EvalError("index_noise must be a list of note paths")
+
     items = doc.get("queries")
     if not isinstance(items, list):
         raise EvalError("set file needs [[queries]] entries")
@@ -165,7 +169,7 @@ def load_set(path: str) -> QuerySet:
         min_gain_queries=min_gain,
         **ceilings,
         token_guardrail=guardrail,
-        index_noise=tuple(str(p) for p in doc.get("index_noise", [])),
+        index_noise=tuple(noise),
         queries=tuple(queries),
     )
 
@@ -282,13 +286,18 @@ def _decode_body(body: str, content_type: str) -> list[dict[str, Any]]:
     return msg if isinstance(msg, list) else [msg]
 
 
-def _tool_text(result: dict[str, Any]) -> str:
+def _tool_text(result: Any) -> str:
+    content = result.get("content", []) if isinstance(result, dict) else None
+    if not isinstance(content, list) or not all(
+        isinstance(c, dict) and isinstance(c.get("text", ""), str) for c in content
+    ):
+        raise EvalError(f"search tool returned a malformed result: {str(result)[:200]}")
     if result.get("isError"):
         raise EvalError(f"search tool returned an error: {result}")
     structured = result.get("structuredContent")
     if isinstance(structured, dict) and isinstance(structured.get("result"), str):
         return structured["result"]
-    return "\n".join(c.get("text", "") for c in result.get("content", []) if c.get("type") == "text")
+    return "\n".join(c.get("text", "") for c in content if c.get("type") == "text")
 
 
 def score(qset: QuerySet, raw: dict[str, str]) -> dict[str, Any]:

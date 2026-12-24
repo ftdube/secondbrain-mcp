@@ -268,7 +268,10 @@ class McpClient:
     def initialize(self) -> None:
         result = self._call("initialize", {"protocolVersion": self.protocol_version, "capabilities": {},
                                            "clientInfo": {"name": "recall-eval", "version": "1"}})
-        self.protocol_version = result.get("protocolVersion", self.protocol_version)
+        version = result.get("protocolVersion", self.protocol_version)
+        if not isinstance(version, str) or not version:
+            raise EvalError("MCP server sent a malformed protocol version")
+        self.protocol_version = version
         self.initialized = True
         self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
 

@@ -417,3 +417,12 @@ def test_protocol_version_is_sent_after_initialize_without_a_session(monkeypatch
 def test_text_block_without_text_is_bad_input():
     with pytest.raises(rv.EvalError, match="malformed"):
         rv._tool_text({"content": [{"type": "text"}]})
+
+
+# BRD: §14 (a malformed initialize reply is bad input, never a traceback)
+def test_non_string_protocol_version_is_bad_input(monkeypatch):
+    client = rv.McpClient("https://mcp.example.com/mcp", None)
+    monkeypatch.setattr(client, "_post", lambda payload: {"jsonrpc": "2.0", "id": payload.get("id"),
+                                                          "result": {"protocolVersion": 5}})
+    with pytest.raises(rv.EvalError, match="protocol version"):
+        client.initialize()

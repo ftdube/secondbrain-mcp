@@ -224,6 +224,7 @@ class McpClient:
         self.endpoint, self.token, self.timeout = endpoint, token, timeout
         self.session_id: str | None = None
         self.protocol_version = "2025-06-18"
+        self.initialized = False
         self._id = 0
 
     def _post(self, payload: dict[str, Any]) -> dict[str, Any] | None:
@@ -232,6 +233,8 @@ class McpClient:
             headers["Authorization"] = f"Bearer {self.token}"
         if self.session_id:
             headers["Mcp-Session-Id"] = self.session_id
+        # Required on every request after initialize, also by a stateless server with no session.
+        if self.initialized:
             headers["MCP-Protocol-Version"] = self.protocol_version
         req = urllib.request.Request(self.endpoint, json.dumps(payload).encode(), headers, method="POST")
         try:
@@ -266,6 +269,7 @@ class McpClient:
         result = self._call("initialize", {"protocolVersion": self.protocol_version, "capabilities": {},
                                            "clientInfo": {"name": "recall-eval", "version": "1"}})
         self.protocol_version = result.get("protocolVersion", self.protocol_version)
+        self.initialized = True
         self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
     def search(self, query: str) -> str:
@@ -300,7 +304,7 @@ def _decode_body(body: str, content_type: str) -> list[dict[str, Any]]:
 def _tool_text(result: Any) -> str:
     content = result.get("content", []) if isinstance(result, dict) else None
     if not isinstance(content, list) or not all(
-        isinstance(c, dict) and isinstance(c.get("text", ""), str) for c in content
+        isinstance(c, dict) and (c.get("type") != "text" or isinstance(c.get("text"), str)) for c in content
     ):
         raise EvalError(f"search tool returned a malformed result: {str(result)[:200]}")
     if result.get("isError"):
@@ -308,7 +312,7 @@ def _tool_text(result: Any) -> str:
     structured = result.get("structuredContent")
     if isinstance(structured, dict) and isinstance(structured.get("result"), str):
         return structured["result"]
-    return "\n".join(c.get("text", "") for c in content if c.get("type") == "text")
+    return "\n".join(c["text"] for c in content if c.get("type") == "text")
 
 
 def score(qset: QuerySet, raw: dict[str, str]) -> dict[str, Any]:

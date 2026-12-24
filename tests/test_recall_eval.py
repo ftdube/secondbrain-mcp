@@ -374,3 +374,46 @@ def test_path_match_is_case_sensitive():
     gold = (rv.Gold("Notes/a.md", ("Heading",)),)
     assert rv.hit_rank([rv.Result("notes/A.md", "Heading")], gold, 5) is None
     assert rv.hit_rank([rv.Result("Notes/a.md", " heading ")], gold, 5) == 1
+
+
+class _Resp:
+    def __init__(self, body: str) -> None:
+        self.headers = {"Content-Type": "application/json"}
+        self._body = body.encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self) -> bytes:
+        return self._body
+
+
+# BRD: §14 (a stateless server sends no session id, and still needs the protocol version)
+def test_protocol_version_is_sent_after_initialize_without_a_session(monkeypatch):
+    sent = []
+
+    class Opener:
+        def open(self, req, timeout):
+            sent.append((json.loads(req.data)["method"], req.get_header("Mcp-protocol-version")))
+            msg = json.loads(req.data)
+            if "id" not in msg:
+                return _Resp("")
+            result = ({"protocolVersion": "2025-06-18"} if msg["method"] == "initialize"
+                      else {"content": [{"type": "text", "text": "**a.md** — A\nx"}]})
+            return _Resp(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}))
+
+    monkeypatch.setattr(rv, "_OPENER", Opener())
+    client = rv.McpClient("https://mcp.example.com/mcp", None)
+    client.initialize()
+    client.search("q")
+    assert sent == [("initialize", None), ("notifications/initialized", "2025-06-18"),
+                    ("tools/call", "2025-06-18")]
+
+
+# BRD: §14 (a text block without text is a malformed reply, not an empty result)
+def test_text_block_without_text_is_bad_input():
+    with pytest.raises(rv.EvalError, match="malformed"):
+        rv._tool_text({"content": [{"type": "text"}]})
